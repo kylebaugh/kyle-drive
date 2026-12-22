@@ -1,44 +1,26 @@
-import { useEffect, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { FormEvent, MouseEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router-dom'
+import { request } from './api'
+import type { FileMetadata, Folder, FolderContents } from './api'
+import { FolderTree } from './FolderTree'
+import { formatSize } from './formatSize'
+import { Icon } from './Icons'
+import { Menu } from './Menu'
+import type { MenuOption } from './Menu'
 import './App.css'
 
-interface Folder {
-  id: string
-  name: string
-}
+type ExplorerItem =
+  | { type: 'folder'; item: Folder }
+  | { type: 'file'; item: FileMetadata }
 
-interface FileMetadata {
-  id: string
-  name: string
-  sizeBytes: string
-}
-
-interface FolderContents {
-  folder?: Folder
-  breadcrumbs?: Folder[]
-  folders: Folder[]
-  files: FileMetadata[]
-}
-
-type ExplorerAction =
-  | { kind: 'rename' | 'move'; type: 'folder' | 'file'; item: Folder | FileMetadata }
-  | { kind: 'delete'; type: 'folder' | 'file'; item: Folder | FileMetadata }
-
-async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(url, options)
-  const body: unknown = await response.json()
-  if (!response.ok) {
-    if (typeof body === 'object' && body !== null && 'error' in body &&
-        typeof body.error === 'object' && body.error !== null && 'message' in body.error &&
-        typeof body.error.message === 'string') {
-      throw new Error(body.error.message)
-    }
-    throw new Error('The request failed. Please try again.')
-  }
-  return body as T
-}
+type ExplorerAction = ExplorerItem & { kind: 'rename' | 'move' | 'delete' }
+type MenuState = {
+  x: number
+  y: number
+  trigger: HTMLElement
+} & ({ kind: 'new' } | { kind: 'item'; entry: ExplorerItem })
 
 function App() {
   const { folderId } = useParams()
@@ -46,41 +28,16 @@ function App() {
 }
 
 function Explorer({ folderId }: { folderId: string | undefined }) {
-  const [name, setName] = useState('')
-  const [selectedFile, setSelectedFile] = useState<File | null>(null)
-  const fileInput = useRef<HTMLInputElement>(null)
   const [action, setAction] = useState<ExplorerAction | null>(null)
-  const queryClient = useQueryClient()
+  const [createKind, setCreateKind] = useState<'folder' | 'file' | null>(null)
+  const [menu, setMenu] = useState<MenuState | null>(null)
+  const [toast, setToast] = useState<{ message: string } | null>(null)
+  const newButton = useRef<HTMLButtonElement>(null)
+  const [dialogTrigger, setDialogTrigger] = useState<HTMLElement | null>(null)
   const folder = useQuery({
     queryKey: ['folder', folderId ?? 'root'],
     queryFn: () => request<FolderContents>(`/api/folders/${folderId ?? 'root'}`),
     retry: false,
-  })
-  const createFolder = useMutation({
-    mutationFn: (folderName: string) => request<Folder>('/api/folders', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: folderName, parentId: folderId ?? null }),
-    }),
-    onSuccess: async () => {
-      setName('')
-      await queryClient.invalidateQueries({ queryKey: ['folder'] })
-    },
-  })
-  const uploadFile = useMutation({
-    mutationFn: (file: File) => {
-      if (file.size > 5 * 1024 * 1024) throw new Error('Files must be 5 MiB or smaller.')
-      const body = new FormData()
-      body.append('name', file.name)
-      body.append('folderId', folderId ?? '')
-      body.append('file', file, 'upload')
-      return request<FileMetadata>('/api/files', { method: 'POST', body })
-    },
-    onSuccess: async () => {
-      setSelectedFile(null)
-      if (fileInput.current) fileInput.current.value = ''
-      await queryClient.invalidateQueries({ queryKey: ['folder'] })
-    },
   })
   const downloadFile = useMutation({
     mutationFn: async (file: FileMetadata) => {
@@ -103,14 +60,95 @@ function Explorer({ folderId }: { folderId: string | undefined }) {
     },
   })
 
-  function submitFolder(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    createFolder.mutate(name)
+  useEffect(() => {
+    if (!toast) return
+    const timer = window.setTimeout(() => setToast(null), 4000)
+    return () => window.clearTimeout(timer)
+  }, [toast])
+
+  const closeMenu = useCallback((restoreFocus: boolean) => {
+    if (restoreFocus && menu?.trigger.isConnected) menu.trigger.focus()
+    setMenu(null)
+  }, [menu])
+
+  function closeDialog() {
+    setAction(null)
+    setCreateKind(null)
+    requestAnimationFrame(() => {
+      const target = dialogTrigger
+      if (target?.isConnected) target.focus()
+      else newButton.current?.focus()
+    })
   }
 
-  function submitFile(event: FormEvent<HTMLFormElement>) {
+  function openNew(event: MouseEvent<HTMLButtonElement>) {
+    if (menu?.kind === 'new') {
+      closeMenu(false)
+      return
+    }
+    const trigger = event.currentTarget
+    const rect = trigger.getBoundingClientRect()
+    setMenu({ kind: 'new', x: rect.left, y: rect.bottom + 4, trigger })
+  }
+
+  function openItemMenu(entry: ExplorerItem, trigger: HTMLButtonElement, x: number, y: number) {
+    setMenu({ kind: 'item', entry, trigger, x, y })
+  }
+
+  function openItemButton(entry: ExplorerItem, event: MouseEvent<HTMLButtonElement>) {
+    if (menu?.kind === 'item' && menu.entry.type === entry.type && menu.entry.item.id === entry.item.id) {
+      closeMenu(false)
+      return
+    }
+    const trigger = event.currentTarget
+    const rect = trigger.getBoundingClientRect()
+    openItemMenu(entry, trigger, rect.right - 180, rect.bottom + 4)
+  }
+
+  function openContextMenu(entry: ExplorerItem, event: MouseEvent<HTMLLIElement>) {
     event.preventDefault()
-    if (selectedFile) uploadFile.mutate(selectedFile)
+    const trigger = event.currentTarget.querySelector<HTMLButtonElement>('[data-menu-trigger]')
+    if (!trigger) throw new Error('Item menu trigger is missing.')
+    const rect = trigger.getBoundingClientRect()
+    const keyboardMenu = event.clientX === 0 && event.clientY === 0
+    openItemMenu(entry, trigger, keyboardMenu ? rect.right - 180 : event.clientX,
+      keyboardMenu ? rect.bottom + 4 : event.clientY)
+  }
+
+  function optionsForMenu(current: MenuState): MenuOption[] {
+    if (current.kind === 'new') {
+      return [
+        { label: 'Create folder', opensDialog: true, onSelect: () => {
+          setDialogTrigger(current.trigger)
+          setCreateKind('folder')
+        } },
+        { label: 'Upload file', opensDialog: true, onSelect: () => {
+          setDialogTrigger(current.trigger)
+          setCreateKind('file')
+        } },
+      ]
+    }
+    const { entry } = current
+    const options: MenuOption[] = []
+    if (entry.type === 'file') {
+      options.push({ label: 'Download', disabled: downloadFile.isPending, onSelect: () => downloadFile.mutate(entry.item) })
+    }
+    for (const kind of ['rename', 'move', 'delete'] as const) {
+      options.push({
+        label: kind === 'rename' ? 'Rename' : kind === 'move' ? 'Move' : 'Delete',
+        danger: kind === 'delete',
+        opensDialog: true,
+        onSelect: () => {
+          setDialogTrigger(current.trigger)
+          setAction({ ...entry, kind })
+        },
+      })
+    }
+    return options
+  }
+
+  function menuIsOpen(entry: ExplorerItem) {
+    return menu?.kind === 'item' && menu.entry.type === entry.type && menu.entry.item.id === entry.item.id
   }
 
   return (
@@ -137,53 +175,13 @@ function Explorer({ folderId }: { folderId: string | undefined }) {
           ))}
         </nav>
 
-        <section className="create-section" aria-labelledby="create-heading">
-          <h2 id="create-heading">Create a folder</h2>
-          <form onSubmit={submitFolder}>
-            <label htmlFor="folder-name">Folder name</label>
-            <div className="form-row">
-              <input
-                id="folder-name"
-                name="folderName"
-                value={name}
-                onChange={(event) => {
-                  setName(event.target.value)
-                  createFolder.reset()
-                }}
-                placeholder="e.g. Documents"
-                required
-              />
-              <button type="submit" disabled={!folder.isSuccess || createFolder.isPending || !name.trim()}>
-                {createFolder.isPending ? 'Creating...' : 'Create folder'}
-              </button>
-            </div>
-            {createFolder.isError && <p className="error" role="alert">{createFolder.error.message}</p>}
-            {createFolder.isSuccess && <p className="success" role="status">Folder created.</p>}
-          </form>
-        </section>
-
-        <section className="create-section" aria-labelledby="upload-heading">
-          <h2 id="upload-heading">Upload a file</h2>
-          <form onSubmit={submitFile}>
-            <label htmlFor="file-upload">Choose a file (maximum 5 MiB)</label>
-            <div className="form-row">
-              <input
-                id="file-upload"
-                type="file"
-                ref={fileInput}
-                onChange={(event) => {
-                  setSelectedFile(event.target.files?.[0] ?? null)
-                  uploadFile.reset()
-                }}
-              />
-              <button type="submit" disabled={!folder.isSuccess || !selectedFile || uploadFile.isPending}>
-                {uploadFile.isPending ? 'Uploading...' : 'Upload file'}
-              </button>
-            </div>
-            {uploadFile.isError && <p className="error" role="alert">{uploadFile.error.message}</p>}
-            {uploadFile.isSuccess && <p className="success" role="status">File uploaded.</p>}
-          </form>
-        </section>
+        <div className="toolbar">
+          <button ref={newButton} type="button" className="new-button" disabled={!folder.isSuccess}
+            aria-haspopup="menu" aria-expanded={menu?.kind === 'new'} aria-controls={menu?.kind === 'new' ? 'explorer-menu' : undefined}
+            onClick={openNew}>
+            <Icon name="plus" /> New
+          </button>
+        </div>
 
         <section className="contents" aria-labelledby="contents-heading">
           <div className="section-heading">
@@ -197,50 +195,138 @@ function Explorer({ folderId }: { folderId: string | undefined }) {
           {folder.isError && <p className="error" role="alert">{folder.error.message}</p>}
           {downloadFile.isError && <p className="error" role="alert">{downloadFile.error.message}</p>}
           {folder.data && folder.data.folders.length + folder.data.files.length === 0 && (
-            <p className="message">This folder is empty. Create a folder or upload a file to get started.</p>
+            <p className="message">This folder is empty. Use New to create a folder or upload a file.</p>
           )}
           {folder.data && folder.data.folders.length + folder.data.files.length > 0 && (
             <ul className="item-list">
-              {folder.data.folders.map((item) => (
-                <li className="folder-row" key={item.id}>
-                  <Link className="item-link" to={`/folders/${item.id}`}>
-                    <span className="item-icon" aria-hidden="true">F</span>
-                    <span className="item-name">{item.name}</span>
-                    <span className="item-type">Folder</span>
-                  </Link>
-                  <div className="item-actions">
-                    <button className="action-button" type="button" aria-label={`Rename ${item.name}`}
-                      onClick={() => setAction({ kind: 'rename', type: 'folder', item })}>Rename</button>
-                    <button className="action-button" type="button" aria-label={`Move ${item.name}`}
-                      onClick={() => setAction({ kind: 'move', type: 'folder', item })}>Move</button>
-                    <button className="action-button danger-text" type="button" aria-label={`Delete ${item.name}`}
-                      onClick={() => setAction({ kind: 'delete', type: 'folder', item })}>Delete</button>
-                  </div>
-                </li>
-              ))}
-              {folder.data.files.map((item) => (
-                <li className="file-row" key={item.id}>
-                  <span className="item-icon file-icon" aria-hidden="true">D</span>
-                  <span className="item-name">{item.name}</span>
-                  <span className="item-type">{item.sizeBytes} bytes</span>
-                  <div className="item-actions">
-                    <button type="button" className="action-button" aria-label={`Download ${item.name}`}
-                      disabled={downloadFile.isPending} onClick={() => downloadFile.mutate(item)}>Download</button>
-                    <button type="button" className="action-button" aria-label={`Rename file ${item.name}`}
-                      onClick={() => setAction({ kind: 'rename', type: 'file', item })}>Rename</button>
-                    <button type="button" className="action-button" aria-label={`Move file ${item.name}`}
-                      onClick={() => setAction({ kind: 'move', type: 'file', item })}>Move</button>
-                    <button type="button" className="action-button danger-text" aria-label={`Delete file ${item.name}`}
-                      onClick={() => setAction({ kind: 'delete', type: 'file', item })}>Delete</button>
-                  </div>
-                </li>
-              ))}
+              {folder.data.folders.map((item) => {
+                const entry: ExplorerItem = { type: 'folder', item }
+                return (
+                  <li className="item-row" key={`folder-${item.id}`} onContextMenu={(event) => openContextMenu(entry, event)}>
+                    <Link className="item-link" to={`/folders/${item.id}`}>
+                      <span className="item-icon"><Icon name="folder" /></span>
+                      <span className="item-name">{item.name}</span>
+                      <span className="item-type">Folder</span>
+                    </Link>
+                    <button type="button" className="more-button" data-menu-trigger
+                      aria-label={`Actions for folder ${item.name}`} aria-haspopup="menu"
+                      aria-expanded={menuIsOpen(entry)} aria-controls={menuIsOpen(entry) ? 'explorer-menu' : undefined}
+                      onClick={(event) => openItemButton(entry, event)}><Icon name="more" /></button>
+                  </li>
+                )
+              })}
+              {folder.data.files.map((item) => {
+                const entry: ExplorerItem = { type: 'file', item }
+                return (
+                  <li className="item-row" key={`file-${item.id}`} onContextMenu={(event) => openContextMenu(entry, event)}>
+                    <div className="item-link">
+                      <span className="item-icon file-icon"><Icon name="file" /></span>
+                      <span className="item-name">{item.name}</span>
+                      <span className="item-type">{formatSize(item.sizeBytes)}</span>
+                    </div>
+                    <button type="button" className="more-button" data-menu-trigger
+                      aria-label={`Actions for file ${item.name}`} aria-haspopup="menu"
+                      aria-expanded={menuIsOpen(entry)} aria-controls={menuIsOpen(entry) ? 'explorer-menu' : undefined}
+                      onClick={(event) => openItemButton(entry, event)}><Icon name="more" /></button>
+                  </li>
+                )
+              })}
             </ul>
           )}
         </section>
       </main>
-      {action && <ActionDialog action={action} onClose={() => setAction(null)} />}
+      {toast && <div className="toast" role="status">{toast.message}</div>}
+      {menu && (
+        <Menu key={menu.kind === 'new' ? 'new' : `${menu.entry.type}-${menu.entry.item.id}`}
+          x={menu.x} y={menu.y} trigger={menu.trigger}
+          label={menu.kind === 'new' ? 'New' : `Actions for ${menu.entry.item.name}`}
+          options={optionsForMenu(menu)} onClose={closeMenu} />
+      )}
+      {createKind && (
+        <CreateDialog kind={createKind} folderId={folderId ?? null} onClose={closeDialog}
+          onCreated={() => {
+            setToast({ message: createKind === 'folder' ? 'Folder created.' : 'File uploaded.' })
+            closeDialog()
+          }} />
+      )}
+      {action && <ActionDialog action={action} onClose={closeDialog} />}
     </div>
+  )
+}
+
+function CreateDialog({ kind, folderId, onClose, onCreated }: {
+  kind: 'folder' | 'file'
+  folderId: string | null
+  onClose: () => void
+  onCreated: () => void
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const [name, setName] = useState('')
+  const [file, setFile] = useState<File | null>(null)
+  const queryClient = useQueryClient()
+  useEffect(() => {
+    const dialog = dialogRef.current
+    if (dialog && !dialog.open) dialog.showModal()
+  }, [])
+  const mutation = useMutation({
+    mutationFn: async () => {
+      if (kind === 'folder') {
+        return request<Folder>('/api/folders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, parentId: folderId }),
+        })
+      }
+      if (!file) throw new Error('Choose a file to upload.')
+      if (file.size > 5 * 1024 * 1024) throw new Error('Files must be 5 MiB or smaller.')
+      const body = new FormData()
+      body.append('name', file.name)
+      body.append('folderId', folderId ?? '')
+      body.append('file', file, 'upload')
+      return request<FileMetadata>('/api/files', { method: 'POST', body })
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['folder'] })
+      onCreated()
+    },
+  })
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    mutation.mutate()
+  }
+  return (
+    <dialog className="action-dialog" ref={dialogRef} aria-labelledby="create-dialog-heading"
+      onCancel={(event) => {
+        event.preventDefault()
+        if (!mutation.isPending) onClose()
+      }}>
+      <form onSubmit={submit}>
+        <h2 id="create-dialog-heading">{kind === 'folder' ? 'Create a folder' : 'Upload a file'}</h2>
+        <div className="dialog-content">
+          {kind === 'folder' ? (
+            <>
+              <label htmlFor="folder-name">Folder name</label>
+              <input id="folder-name" value={name} placeholder="e.g. Documents" required disabled={mutation.isPending}
+                onChange={(event) => { setName(event.target.value); mutation.reset() }} />
+            </>
+          ) : (
+            <>
+              <label htmlFor="file-upload">Choose a file (maximum 5 MiB)</label>
+              <input id="file-upload" type="file" disabled={mutation.isPending}
+                onChange={(event) => { setFile(event.target.files?.[0] ?? null); mutation.reset() }} />
+            </>
+          )}
+        </div>
+        {mutation.isError && <p className="error" role="alert">{mutation.error.message}</p>}
+        <div className="dialog-actions">
+          <button type="button" className="secondary-button" onClick={onClose} disabled={mutation.isPending}>Cancel</button>
+          <button type="submit" disabled={mutation.isPending || (kind === 'folder' ? !name.trim() : !file)}>
+            {mutation.isPending ? (kind === 'folder' ? 'Creating...' : 'Uploading...') :
+              (kind === 'folder' ? 'Create folder' : 'Upload file')}
+          </button>
+        </div>
+      </form>
+    </dialog>
   )
 }
 
@@ -249,18 +335,10 @@ function ActionDialog({ action, onClose }: { action: ExplorerAction; onClose: ()
   const [name, setName] = useState(action.item.name)
   const [destination, setDestination] = useState<string | null>(null)
   const queryClient = useQueryClient()
-  const destinationContents = useQuery({
-    queryKey: ['folder', destination ?? 'root'],
-    queryFn: () => request<FolderContents>(`/api/folders/${destination ?? 'root'}`),
-    enabled: action.kind === 'move',
-    retry: false,
-  })
-
   useEffect(() => {
     const dialog = dialogRef.current
     if (dialog && !dialog.open) dialog.showModal()
   }, [])
-
   const mutation = useMutation({
     mutationFn: async () => {
       const url = `/api/${action.type === 'folder' ? 'folders' : 'files'}/${action.item.id}`
@@ -281,22 +359,16 @@ function ActionDialog({ action, onClose }: { action: ExplorerAction; onClose: ()
       onClose()
     },
   })
-
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     mutation.mutate()
   }
-
   return (
-    <dialog
-      className="action-dialog"
-      ref={dialogRef}
-      aria-labelledby="dialog-heading"
+    <dialog className="action-dialog" ref={dialogRef} aria-labelledby="dialog-heading"
       onCancel={(event) => {
         event.preventDefault()
         if (!mutation.isPending) onClose()
-      }}
-    >
+      }}>
       <form onSubmit={submit}>
         <h2 id="dialog-heading">
           {action.kind === 'rename' ? `Rename ${action.type}` : action.kind === 'move' ? `Move ${action.type}` : `Delete ${action.type}`}
@@ -310,28 +382,8 @@ function ActionDialog({ action, onClose }: { action: ExplorerAction; onClose: ()
         {action.kind === 'move' && (
           <div className="dialog-content">
             <p>Choose where to move <strong>{action.item.name}</strong>.</p>
-            <nav className="destination-breadcrumbs" aria-label="Move destination">
-              <button type="button" className="text-button" onClick={() => setDestination(null)}>My Drive</button>
-              {destinationContents.data?.breadcrumbs?.map((item) => (
-                <span key={item.id}>
-                  <span className="separator" aria-hidden="true">/</span>
-                  <button type="button" className="text-button" onClick={() => setDestination(item.id)}>{item.name}</button>
-                </span>
-              ))}
-            </nav>
-            {destinationContents.isPending && <p role="status">Loading folders...</p>}
-            {destinationContents.isError && <p className="error" role="alert">{destinationContents.error.message}</p>}
-            {destinationContents.data && (
-              <ul className="destination-list">
-                {destinationContents.data.folders.filter((folder) => action.type !== 'folder' || folder.id !== action.item.id).map((folder) => (
-                  <li key={folder.id}>
-                    <button type="button" className="destination-button" onClick={() => setDestination(folder.id)}>
-                      {folder.name}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
+            <FolderTree destination={destination} onSelect={setDestination}
+              excludedId={action.type === 'folder' ? action.item.id : undefined} />
           </div>
         )}
         {action.kind === 'delete' && (
@@ -346,12 +398,8 @@ function ActionDialog({ action, onClose }: { action: ExplorerAction; onClose: ()
         {mutation.isError && <p className="error" role="alert">{mutation.error.message}</p>}
         <div className="dialog-actions">
           <button type="button" className="secondary-button" onClick={onClose} disabled={mutation.isPending}>Cancel</button>
-          <button
-            type="submit"
-            className={action.kind === 'delete' ? 'danger-button' : undefined}
-            disabled={mutation.isPending || (action.kind === 'rename' && !name.trim()) ||
-              (action.kind === 'move' && !destinationContents.isSuccess)}
-          >
+          <button type="submit" className={action.kind === 'delete' ? 'danger-button' : undefined}
+            disabled={mutation.isPending || (action.kind === 'rename' && !name.trim())}>
             {mutation.isPending ? 'Saving...' : action.kind === 'rename' ? 'Save name' : action.kind === 'move' ? 'Move here' : `Delete ${action.type}`}
           </button>
         </div>

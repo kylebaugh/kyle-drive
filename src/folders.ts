@@ -79,6 +79,19 @@ async function withFolderWrite<T>(pool: pg.Pool, work: (client: pg.PoolClient) =
   }
 }
 
+export async function createRootFolders(pool: pg.Pool, names: readonly string[]): Promise<string[]> {
+  return withFolderWrite(pool, async (client) => {
+    const result = await client.query<{ name: string }>(
+      `INSERT INTO public.folders (name, parent_id)
+       SELECT name, NULL FROM unnest($1::text[]) AS names(name)
+       ON CONFLICT ON CONSTRAINT folders_unique_sibling_name DO NOTHING
+       RETURNING name`,
+      [names],
+    );
+    return result.rows.map((row) => row.name);
+  });
+}
+
 async function getChildren(pool: pg.Pool, parentId: string | null): Promise<RootContents> {
   const folderCondition = parentId === null ? 'parent_id IS NULL' : 'parent_id = $1';
   const fileCondition = parentId === null ? 'folder_id IS NULL' : 'folder_id = $1';

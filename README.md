@@ -34,6 +34,11 @@ both parts.
 If you change the API's `PORT`, set `API_PROXY_TARGET` in the client terminal
 to the matching URL before starting Vite.
 
+To create the optional starter root folders once, run `npm run seed:folders`
+with approval for the target database. Existing root folders with the same
+names are left unchanged. This command is never run automatically; explicitly
+running it again recreates any starter folders that have since been deleted.
+
 `GET /api/folders/root` returns the root's immediate `folders` and `files`.
 `GET /api/folders/:id` returns a folder, its contents, and breadcrumbs.
 `POST /api/folders` creates a folder using `{ "name": "...", "parentId": null }`
@@ -61,7 +66,10 @@ that an existing bucket already has the required settings. It does not update
 other project settings. Downloads are delivered as attachments by the local
 API. Upload requests are limited to one file of at most 5 MiB.
 
-The client uses React Router to keep the current folder in the URL. TanStack
+The client uses React Router to keep the current folder in the URL. Use New to
+create a folder or upload a file; each row's menu is also available by
+right-clicking the row. The move dialog shows folders as an expandable tree.
+File sizes use decimal KB/MB/GB units; the upload limit remains 5 MiB. TanStack
 Query loads folder contents and refreshes them after creation. Zod validates
 incoming create requests; PostgreSQL also enforces sibling-name uniqueness.
 

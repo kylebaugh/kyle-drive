@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createApp } from '../src/app.ts';
 import { createPool } from '../src/db.ts';
-import { createFolderStore } from '../src/folders.ts';
+import { createFolderStore, createRootFolders } from '../src/folders.ts';
 import { createFileRepository, createFileService } from '../src/files.ts';
 
 const pool = createPool();
@@ -107,6 +107,19 @@ try {
   response = await createFolder(`destination-${randomUUID()}`, null);
   assert.equal(response.status, 201);
   const destination = await response.json();
+
+  const seedName = `seed-${randomUUID()}`;
+  const nestedSeedName = `seed-${randomUUID()}`;
+  response = await createFolder(seedName, null);
+  assert.equal(response.status, 201);
+  response = await createFolder(nestedSeedName, parent.id);
+  assert.equal(response.status, 201);
+  assert.deepEqual(await createRootFolders(testPool, [seedName, nestedSeedName]), [nestedSeedName]);
+  assert.deepEqual(await createRootFolders(testPool, [seedName, nestedSeedName]), []);
+  const seeded = await client.query('SELECT parent_id FROM public.folders WHERE name = $1', [nestedSeedName]);
+  assert.equal(seeded.rowCount, 2);
+  assert.equal(seeded.rows.some((row) => row.parent_id === null), true);
+  assert.equal(seeded.rows.some((row) => row.parent_id === parent.id), true);
 
   response = await fetch(`${baseUrl}/api/folders/${child.id}`);
   assert.equal(response.status, 200);
