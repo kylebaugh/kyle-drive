@@ -43,6 +43,23 @@ with approval for the target database. Existing root folders with the same
 names are left unchanged. This command is never run automatically; explicitly
 running it again recreates any starter folders that have since been deleted.
 
+### Resetting demo data
+
+`npm run demo:reset` **permanently deletes every object in the
+`kyle-drive-files` bucket and every row in the app's `files` and `folders`
+tables**, then recreates the seven starter folders and nested sample files
+(text, CSV, PDF, and SVG). It leaves the schema and project settings intact.
+Stop the API and any other writers before running it. The command requires an
+interactive terminal and asks you to type `RESET` followed by the displayed
+project reference. It accepts standard Supabase project URLs and matching
+direct or session-pooler database URLs without query parameters; other
+endpoint formats are rejected.
+
+The reset is not atomic across Storage and PostgreSQL. If it fails or is
+interrupted, data may be partially deleted or recreated; resolve the error and
+rerun it with other writers stopped. Supabase's empty-bucket operation has a
+200,000-object limit. Never run this command against data you need to keep.
+
 `GET /api/folders/root` returns the root's immediate `folders` and `files`.
 `GET /api/folders/:id` returns a folder, its contents, and breadcrumbs.
 `GET /api/folders/:id/download` downloads the folder and descendants as a ZIP,
