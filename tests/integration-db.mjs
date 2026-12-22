@@ -31,13 +31,20 @@ try {
   };
   const repository = createFileRepository(testPool);
   const storageObjects = new Map();
+  let failNextRemoval = false;
   const testStorage = {
     upload: async (key, data) => { storageObjects.set(key, data); },
     download: async (key) => {
       if (!storageObjects.has(key)) throw new Error('Missing test object.');
       return storageObjects.get(key);
     },
-    remove: async (key) => { storageObjects.delete(key); },
+    remove: async (key) => {
+      if (failNextRemoval) {
+        failNextRemoval = false;
+        throw new Error('temporary storage failure');
+      }
+      storageObjects.delete(key);
+    },
   };
   const fileService = createFileService({
     ...repository,
@@ -45,6 +52,18 @@ try {
       await client.query('SAVEPOINT file_metadata');
       try {
         const result = await repository.create(...args);
+        await client.query('RELEASE SAVEPOINT file_metadata');
+        return result;
+      } catch (error) {
+        await client.query('ROLLBACK TO SAVEPOINT file_metadata');
+        await client.query('RELEASE SAVEPOINT file_metadata');
+        throw error;
+      }
+    },
+    update: async (...args) => {
+      await client.query('SAVEPOINT file_metadata');
+      try {
+        const result = await repository.update(...args);
         await client.query('RELEASE SAVEPOINT file_metadata');
         return result;
       } catch (error) {
@@ -152,10 +171,59 @@ try {
   response = await fetch(`${baseUrl}/api/files`, { method: 'POST', body: fileForm() });
   assert.equal(response.status, 409);
   assert.equal(storageObjects.size, 1);
+
+  async function updateFile(fileId, changes) {
+    return fetch(`${baseUrl}/api/files/${fileId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(changes),
+    });
+  }
+  const renamedFile = `renamed-${randomUUID()}.txt`;
+  response = await updateFile(file.id, { name: renamedFile });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).name, renamedFile);
+  response = await updateFile(file.id, { folderId: null });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).folderId, null);
+  response = await fetch(`${baseUrl}/api/files/${file.id}/download`);
+  assert.equal(await response.text(), 'temporary content');
+  assert.ok(response.headers.get('content-disposition').includes(renamedFile));
+  response = await updateFile(file.id, { folderId: randomUUID() });
+  assert.equal(response.status, 404);
+  response = await updateFile(randomUUID(), { name: 'missing.txt' });
+  assert.equal(response.status, 404);
+  response = await updateFile(file.id, { folderId: grandchild.id });
+  assert.equal(response.status, 200);
+  response = await fetch(`${baseUrl}/api/files`, { method: 'POST', body: fileForm() });
+  assert.equal(response.status, 201);
+  const conflictingFile = await response.json();
+  response = await updateFile(file.id, { name: 'résumé.txt' });
+  assert.equal(response.status, 409);
+  response = await updateFile(conflictingFile.id, { name: renamedFile, folderId: null });
+  assert.equal(response.status, 200);
+  response = await updateFile(file.id, { folderId: null });
+  assert.equal(response.status, 409);
+  response = await fetch(`${baseUrl}/api/folders/${grandchild.id}`);
+  assert.ok((await response.json()).files.some((item) => item.id === file.id));
+  assert.equal(storageObjects.size, 2);
+
   response = await fetch(`${baseUrl}/api/folders/${destination.id}`, { method: 'DELETE' });
   assert.equal(response.status, 409);
-  await client.query('DELETE FROM public.files WHERE id = $1', [file.id]);
-  await testStorage.remove(file.id);
+  failNextRemoval = true;
+  response = await fetch(`${baseUrl}/api/files/${file.id}`, { method: 'DELETE' });
+  assert.equal(response.status, 502);
+  response = await fetch(`${baseUrl}/api/files/${file.id}/download`);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), 'temporary content');
+  response = await fetch(`${baseUrl}/api/files/${file.id}`, { method: 'DELETE' });
+  assert.equal(response.status, 200);
+  assert.equal(storageObjects.has(file.id), false);
+  response = await fetch(`${baseUrl}/api/files/${file.id}`, { method: 'DELETE' });
+  assert.equal(response.status, 404);
+  response = await fetch(`${baseUrl}/api/files/${conflictingFile.id}`, { method: 'DELETE' });
+  assert.equal(response.status, 200);
+  assert.equal(storageObjects.size, 0);
   response = await fetch(`${baseUrl}/api/folders/${destination.id}`, { method: 'DELETE' });
   assert.equal(response.status, 200);
   response = await fetch(`${baseUrl}/api/folders/${grandchild.id}`);

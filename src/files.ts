@@ -17,15 +17,24 @@ interface NewFile {
   data: Buffer;
 }
 
+export interface FileChanges {
+  name?: string | undefined;
+  folderId?: string | null | undefined;
+}
+
 export interface FileRepository {
   folderExists(id: string): Promise<boolean>;
   create(id: string, file: NewFile): Promise<FileMetadata>;
   find(id: string): Promise<StoredFile | null>;
+  update(id: string, changes: FileChanges): Promise<FileMetadata | null>;
+  delete(id: string, removeObject: (storageKey: string) => Promise<void>): Promise<boolean>;
 }
 
 export interface FileService {
   upload(file: NewFile): Promise<FileMetadata>;
   download(id: string): Promise<{ name: string; data: Buffer } | null>;
+  update(id: string, changes: FileChanges): Promise<FileMetadata | null>;
+  delete(id: string): Promise<boolean>;
 }
 
 export class FileOperationError extends Error {
@@ -66,6 +75,51 @@ export function createFileRepository(pool: pg.Pool): FileRepository {
       );
       return result.rows[0] ?? null;
     },
+
+    async update(id, changes) {
+      const result = await pool.query<FileMetadata>(
+        `UPDATE public.files
+         SET name = COALESCE($2, name),
+             folder_id = CASE WHEN $3::boolean THEN $4::uuid ELSE folder_id END,
+             updated_at = now()
+         WHERE id = $1
+         RETURNING id, folder_id AS "folderId", name, mime_type AS "mimeType",
+                   size_bytes::text AS "sizeBytes",
+                   created_at AS "createdAt", updated_at AS "updatedAt"`,
+        [id, changes.name ?? null, changes.folderId !== undefined, changes.folderId ?? null],
+      );
+      return result.rows[0] ?? null;
+    },
+
+    async delete(id, removeObject) {
+      const client = await pool.connect();
+      let discard = false;
+      try {
+        await client.query('BEGIN');
+        const result = await client.query<{ storageKey: string }>(
+          'SELECT storage_key AS "storageKey" FROM public.files WHERE id = $1 FOR UPDATE',
+          [id],
+        );
+        const file = result.rows[0];
+        if (file) {
+          await removeObject(file.storageKey);
+          const deleted = await client.query('DELETE FROM public.files WHERE id = $1 RETURNING id', [id]);
+          if (deleted.rowCount !== 1) throw new Error('Locked file metadata was not deleted.');
+        }
+        await client.query('COMMIT');
+        return Boolean(file);
+      } catch (error: unknown) {
+        try {
+          await client.query('ROLLBACK');
+        } catch (rollbackError: unknown) {
+          discard = true;
+          throw new AggregateError([error, rollbackError], 'File deletion rollback failed.');
+        }
+        throw error;
+      } finally {
+        client.release(discard);
+      }
+    },
   };
 }
 
@@ -76,6 +130,33 @@ function isConstraint(error: unknown, code: string, constraint: string): boolean
 
 export function createFileService(repository: FileRepository, storage: FileStorage): FileService {
   return {
+    update: (id, changes) => repository.update(id, changes),
+
+    async delete(id) {
+      let storageKey: string | undefined;
+      try {
+        return await repository.delete(id, async (key) => {
+          storageKey = key;
+          try {
+            await storage.remove(key);
+          } catch (error: unknown) {
+            if (error instanceof StorageConfigurationError) {
+              throw new FileOperationError('Storage is not configured on the server.', 503);
+            }
+            console.error(`Storage deletion outcome is uncertain for file ${id}, object ${key}.`);
+            throw new FileOperationError(
+              'File deletion could not be completed. The stored file may already be gone; try deleting again.',
+              502,
+            );
+          }
+        });
+      } catch (error: unknown) {
+        if (error instanceof FileOperationError) throw error;
+        console.error(`File deletion outcome is uncertain for file ${id}${storageKey ? `, object ${storageKey}` : ''}.`);
+        throw new FileOperationError('File deletion could not be confirmed. Refresh and retry if the file is still listed.', 500);
+      }
+    },
+
     async upload(file) {
       if (file.folderId && !await repository.folderExists(file.folderId)) {
         throw new FileOperationError('Destination folder not found.', 404);

@@ -2,8 +2,8 @@
 
 A local React and Express file-explorer project using Supabase PostgreSQL and
 Storage. Create, rename, move, and delete folders, browse their contents, and
-navigate with breadcrumbs. Files up to 5 MiB can be uploaded and downloaded.
-File rename, move, and deletion are not implemented yet.
+navigate with breadcrumbs. Files up to 5 MiB can be uploaded, downloaded,
+renamed, moved, and permanently deleted.
 
 ## Setup
 
@@ -40,12 +40,18 @@ to the matching URL before starting Vite.
 (replace `null` with a folder ID for nested folders). `PATCH /api/folders/:id`
 renames and/or moves a folder: an absent `parentId` leaves the parent alone,
 while `null` moves it to the root. `DELETE /api/folders/:id` deletes a folder
-and its descendant folders. File sizes are decimal strings so PostgreSQL's
+and its descendant folders. `PATCH /api/files/:id` renames and/or moves a file
+using `name` and `folderId` (use `null` for the root); its stored bytes are
+unchanged. `DELETE /api/files/:id` permanently deletes a file from Storage and
+removes its metadata. File sizes are decimal strings so PostgreSQL's
 `BIGINT` values remain exact in JSON. Run the isolated API tests with `npm test`.
 With approval to test against the configured database, `npm run test:db`
 creates temporary records in a transaction, uses fake Storage, and rolls it
 back. `npm run test:storage` uploads and downloads a temporary 5 MiB object,
-then removes it; obtain approval before running it against a hosted project.
+then removes it. `npm run test:delete` uploads a temporary file and tests
+deletion and recovery from an uncertain Storage response. Both tests remove
+their temporary data; obtain approval before running them against a hosted
+project.
 
 The private bucket is named `kyle-drive-files`. Its intended settings are in
 `supabase/config.jsonc`. With approval for the hosted change,
@@ -64,11 +70,9 @@ before applying migrations. Row
 level security is enabled with no client policies because the backend will
 access PostgreSQL directly. Do not expose this unauthenticated API publicly.
 
-For now, deletion refuses a folder tree containing file records; it does not
-remove storage objects. File support must clean up storage objects and delete
-their file records before deleting the folder tree. The file-to-folder foreign
-key protects folder deletion but cannot prevent direct deletion of file records.
-Partial storage failures need explicit handling and retry support.
+For now, folder deletion refuses a tree containing files. Delete those files
+individually before deleting the folder. The file-to-folder foreign key protects
+folder deletion but cannot prevent direct deletion of file records.
 
 Storage and PostgreSQL cannot commit atomically. When a known database
 constraint rejects an upload, the API attempts to remove the uploaded object.
@@ -78,6 +82,13 @@ check for a matching file record and the object in the private bucket, and
 remove an orphaned object only after confirming no record references it.
 Abrupt process termination can also leave an untracked object; periodic
 reconciliation is a future improvement. Never upload sensitive demo files.
+
+File deletion locks its database record while removing the Storage object, then
+deletes the record. This intentionally holds a database transaction open during
+the Storage request to serialize concurrent file changes. If deletion is
+interrupted or its result is uncertain, the file may remain listed even though
+its bytes were removed; refresh and retry deletion if it is still listed. Check
+server logs for the file and object IDs when reconciliation is needed.
 
 The API uses a short transaction and a shared transaction-level advisory lock
 for folder writes. Move validation checks the destination's ancestry while

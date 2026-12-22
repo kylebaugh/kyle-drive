@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createApp } from '../src/app.ts';
-import { createFileService, FileOperationError, MAX_FILE_SIZE } from '../src/files.ts';
+import { createFileRepository, createFileService, FileOperationError, MAX_FILE_SIZE } from '../src/files.ts';
 import { StorageConfigurationError } from '../src/storage.ts';
 
 const id = 'a56e098a-8209-4012-a98b-e51be98b1810';
@@ -104,6 +104,133 @@ test('download uses attachment headers and returns the original bytes', async ()
     response = await fetch(`${baseUrl}/api/files/12debb24-6420-45b4-b78f-94d391a71c40/download`);
     assert.equal(response.status, 404);
   });
+});
+
+test('file updates validate names and distinguish omitted destinations from root', async () => {
+  const calls = [];
+  await withServer({
+    update: async (fileId, changes) => {
+      calls.push({ fileId, changes });
+      return { id: fileId, ...changes };
+    },
+  }, async (baseUrl) => {
+    for (const body of [{ name: '  renamed.txt  ' }, { folderId: null }, { folderId: id }]) {
+      const response = await fetch(`${baseUrl}/api/files/${id}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      assert.equal(response.status, 200);
+    }
+    assert.deepEqual(calls, [
+      { fileId: id, changes: { name: 'renamed.txt' } },
+      { fileId: id, changes: { folderId: null } },
+      { fileId: id, changes: { folderId: id } },
+    ]);
+    for (const body of [{}, { name: ' ' }, { name: '../bad.txt' }, { name: 'a'.repeat(256) },
+      { name: 'bad\u0001.txt' }, { folderId: 'invalid' }, { unexpected: true }]) {
+      const response = await fetch(`${baseUrl}/api/files/${id}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      assert.equal(response.status, 400);
+    }
+    const response = await fetch(`${baseUrl}/api/files/invalid`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'ok.txt' }),
+    });
+    assert.equal(response.status, 400);
+    assert.equal(calls.length, 3);
+  });
+});
+
+test('file updates report missing files, destination conflicts, and missing folders', async () => {
+  const cases = [
+    { update: async () => null, status: 404, message: 'File not found.' },
+    { update: async () => { throw Object.assign(new Error('database details'), { code: '23505', constraint: 'files_unique_sibling_name' }); }, status: 409, message: 'A file with that name already exists in the destination. Choose a different name.' },
+    { update: async () => { throw Object.assign(new Error('database details'), { code: '23503', constraint: 'files_folder_id_fkey' }); }, status: 404, message: 'Destination folder not found.' },
+  ];
+  for (const item of cases) {
+    await withServer({ update: item.update }, async (baseUrl) => {
+      const response = await fetch(`${baseUrl}/api/files/${id}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folderId: null }),
+      });
+      assert.equal(response.status, item.status);
+      assert.equal((await response.json()).error.message, item.message);
+    });
+  }
+});
+
+test('file deletion validates IDs and reports success, missing files, and failures', async () => {
+  const cases = [
+    { remove: async () => true, status: 200, body: { deleted: true } },
+    { remove: async () => false, status: 404, body: { error: { message: 'File not found.' } } },
+    { remove: async () => { throw new FileOperationError('Storage unavailable.', 502); }, status: 502, body: { error: { message: 'Storage unavailable.' } } },
+  ];
+  for (const item of cases) {
+    await withServer({ delete: item.remove }, async (baseUrl) => {
+      let response = await fetch(`${baseUrl}/api/files/invalid`, { method: 'DELETE' });
+      assert.equal(response.status, 400);
+      response = await fetch(`${baseUrl}/api/files/${id}`, { method: 'DELETE' });
+      assert.equal(response.status, item.status);
+      assert.deepEqual(await response.json(), item.body);
+    });
+  }
+});
+
+function deletionFixture({ failCommit = false } = {}) {
+  const storageKey = 'c630dddb-22ca-4c72-91d2-0832eba046b3';
+  let metadataExists = true;
+  let objectExists = true;
+  let failStorage = false;
+  let metadataAtBegin = false;
+  const client = {
+    async query(sql) {
+      if (sql === 'BEGIN') metadataAtBegin = metadataExists;
+      else if (sql.startsWith('SELECT storage_key')) {
+        return { rows: metadataExists ? [{ storageKey }] : [] };
+      } else if (sql.startsWith('DELETE FROM public.files')) {
+        metadataExists = false;
+        return { rowCount: 1 };
+      } else if (sql === 'COMMIT' && failCommit) {
+        failCommit = false;
+        throw new Error('connection lost');
+      } else if (sql === 'ROLLBACK') metadataExists = metadataAtBegin;
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const service = createFileService(createFileRepository({ connect: async () => client }), {
+    remove: async (key) => {
+      assert.equal(key, storageKey);
+      objectExists = false;
+      if (failStorage) {
+        failStorage = false;
+        throw new Error('response lost');
+      }
+    },
+  });
+  return {
+    service,
+    failNextStorage: () => { failStorage = true; },
+    state: () => ({ metadataExists, objectExists }),
+  };
+}
+
+test('uncertain storage deletion retains metadata and can be retried', async () => {
+  const fixture = deletionFixture();
+  fixture.failNextStorage();
+  await assert.rejects(() => fixture.service.delete(id),
+    (error) => error instanceof FileOperationError && error.status === 502);
+  assert.deepEqual(fixture.state(), { metadataExists: true, objectExists: false });
+  assert.equal(await fixture.service.delete(id), true);
+  assert.deepEqual(fixture.state(), { metadataExists: false, objectExists: false });
+  assert.equal(await fixture.service.delete(id), false);
+});
+
+test('uncertain database commit is reported and deletion can be retried', async () => {
+  const fixture = deletionFixture({ failCommit: true });
+  await assert.rejects(() => fixture.service.delete(id),
+    (error) => error instanceof FileOperationError && error.status === 500);
+  assert.deepEqual(fixture.state(), { metadataExists: true, objectExists: false });
+  assert.equal(await fixture.service.delete(id), true);
+  assert.deepEqual(fixture.state(), { metadataExists: false, objectExists: false });
 });
 
 test('known metadata conflicts remove the uploaded object', async () => {

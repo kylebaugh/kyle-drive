@@ -87,5 +87,8 @@ button:disabled { opacity: .5; cursor: not-allowed; }
   input { max-width: none; }
   .folder-row { flex-wrap: wrap; padding-bottom: 10px; }
   .folder-row .item-link { flex-basis: 100%; }
+  .file-row { flex-wrap: wrap; }
+  .file-row .item-name { min-width: 0; }
+  .file-row .item-actions { flex-basis: 100%; }
   .item-actions { padding-left: 48px; }
 }

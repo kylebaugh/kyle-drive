@@ -19,10 +19,15 @@ const updateFolderSchema = z.strictObject({
   parentId: folderIdSchema.nullable().optional(),
 }).refine((value) => value.name !== undefined || value.parentId !== undefined);
 
+const fileNameSchema = folderNameSchema.refine((value) => !/[\/\\\x00-\x1f\x7f]/.test(value));
 const uploadSchema = z.strictObject({
-  name: folderNameSchema.refine((value) => !/[\/\\\x00-\x1f\x7f]/.test(value)),
+  name: fileNameSchema,
   folderId: z.union([z.literal(''), folderIdSchema]),
 });
+const updateFileSchema = z.strictObject({
+  name: fileNameSchema.optional(),
+  folderId: folderIdSchema.nullable().optional(),
+}).refine((value) => value.name !== undefined || value.folderId !== undefined);
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_FILE_SIZE, files: 1, fields: 2, parts: 3, fieldSize: 4096 },
@@ -181,6 +186,54 @@ export function createApp(store: FolderStore, files: FileService) {
       } else {
         logError('Failed to upload file', error);
         res.status(500).json({ error: { message: 'Unable to upload the file.' } });
+      }
+    }
+  });
+
+  app.patch('/api/files/:id', async (req, res) => {
+    const id = folderIdSchema.safeParse(req.params.id);
+    const changes = updateFileSchema.safeParse(req.body);
+    if (!id.success || !changes.success) {
+      res.status(400).json({ error: { message: 'Provide a valid file ID and name or destination.' } });
+      return;
+    }
+    try {
+      const file = await files.update(id.data, changes.data);
+      if (!file) {
+        res.status(404).json({ error: { message: 'File not found.' } });
+        return;
+      }
+      res.json(file);
+    } catch (error: unknown) {
+      if (isDatabaseError(error, '23505', 'files_unique_sibling_name')) {
+        res.status(409).json({ error: { message: 'A file with that name already exists in the destination. Choose a different name.' } });
+      } else if (isDatabaseError(error, '23503', 'files_folder_id_fkey')) {
+        res.status(404).json({ error: { message: 'Destination folder not found.' } });
+      } else {
+        logError('Failed to update file', error);
+        res.status(500).json({ error: { message: 'Unable to update file.' } });
+      }
+    }
+  });
+
+  app.delete('/api/files/:id', async (req, res) => {
+    const id = folderIdSchema.safeParse(req.params.id);
+    if (!id.success) {
+      res.status(400).json({ error: { message: 'Invalid file ID.' } });
+      return;
+    }
+    try {
+      if (!await files.delete(id.data)) {
+        res.status(404).json({ error: { message: 'File not found.' } });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (error: unknown) {
+      if (error instanceof FileOperationError) {
+        res.status(error.status).json({ error: { message: error.message } });
+      } else {
+        logError('Failed to delete file', error);
+        res.status(500).json({ error: { message: 'Unable to delete file.' } });
       }
     }
   });

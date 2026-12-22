@@ -22,10 +22,9 @@ interface FolderContents {
   files: FileMetadata[]
 }
 
-type FolderAction = {
-  kind: 'rename' | 'move' | 'delete'
-  folder: Folder
-}
+type ExplorerAction =
+  | { kind: 'rename' | 'move'; type: 'folder' | 'file'; item: Folder | FileMetadata }
+  | { kind: 'delete'; type: 'folder' | 'file'; item: Folder | FileMetadata }
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, options)
@@ -50,7 +49,7 @@ function Explorer({ folderId }: { folderId: string | undefined }) {
   const [name, setName] = useState('')
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
-  const [action, setAction] = useState<FolderAction | null>(null)
+  const [action, setAction] = useState<ExplorerAction | null>(null)
   const queryClient = useQueryClient()
   const folder = useQuery({
     queryKey: ['folder', folderId ?? 'root'],
@@ -211,11 +210,11 @@ function Explorer({ folderId }: { folderId: string | undefined }) {
                   </Link>
                   <div className="item-actions">
                     <button className="action-button" type="button" aria-label={`Rename ${item.name}`}
-                      onClick={() => setAction({ kind: 'rename', folder: item })}>Rename</button>
+                      onClick={() => setAction({ kind: 'rename', type: 'folder', item })}>Rename</button>
                     <button className="action-button" type="button" aria-label={`Move ${item.name}`}
-                      onClick={() => setAction({ kind: 'move', folder: item })}>Move</button>
+                      onClick={() => setAction({ kind: 'move', type: 'folder', item })}>Move</button>
                     <button className="action-button danger-text" type="button" aria-label={`Delete ${item.name}`}
-                      onClick={() => setAction({ kind: 'delete', folder: item })}>Delete</button>
+                      onClick={() => setAction({ kind: 'delete', type: 'folder', item })}>Delete</button>
                   </div>
                 </li>
               ))}
@@ -224,22 +223,30 @@ function Explorer({ folderId }: { folderId: string | undefined }) {
                   <span className="item-icon file-icon" aria-hidden="true">D</span>
                   <span className="item-name">{item.name}</span>
                   <span className="item-type">{item.sizeBytes} bytes</span>
-                  <button type="button" className="action-button" aria-label={`Download ${item.name}`}
-                    disabled={downloadFile.isPending} onClick={() => downloadFile.mutate(item)}>Download</button>
+                  <div className="item-actions">
+                    <button type="button" className="action-button" aria-label={`Download ${item.name}`}
+                      disabled={downloadFile.isPending} onClick={() => downloadFile.mutate(item)}>Download</button>
+                    <button type="button" className="action-button" aria-label={`Rename file ${item.name}`}
+                      onClick={() => setAction({ kind: 'rename', type: 'file', item })}>Rename</button>
+                    <button type="button" className="action-button" aria-label={`Move file ${item.name}`}
+                      onClick={() => setAction({ kind: 'move', type: 'file', item })}>Move</button>
+                    <button type="button" className="action-button danger-text" aria-label={`Delete file ${item.name}`}
+                      onClick={() => setAction({ kind: 'delete', type: 'file', item })}>Delete</button>
+                  </div>
                 </li>
               ))}
             </ul>
           )}
         </section>
       </main>
-      {action && <FolderActionDialog action={action} onClose={() => setAction(null)} />}
+      {action && <ActionDialog action={action} onClose={() => setAction(null)} />}
     </div>
   )
 }
 
-function FolderActionDialog({ action, onClose }: { action: FolderAction; onClose: () => void }) {
+function ActionDialog({ action, onClose }: { action: ExplorerAction; onClose: () => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
-  const [name, setName] = useState(action.folder.name)
+  const [name, setName] = useState(action.item.name)
   const [destination, setDestination] = useState<string | null>(null)
   const queryClient = useQueryClient()
   const destinationContents = useQuery({
@@ -256,13 +263,14 @@ function FolderActionDialog({ action, onClose }: { action: FolderAction; onClose
 
   const mutation = useMutation({
     mutationFn: async () => {
-      const url = `/api/folders/${action.folder.id}`
+      const url = `/api/${action.type === 'folder' ? 'folders' : 'files'}/${action.item.id}`
       if (action.kind === 'delete') {
         await request<{ deleted: boolean }>(url, { method: 'DELETE' })
         return
       }
-      const changes = action.kind === 'rename' ? { name } : { parentId: destination }
-      await request<Folder>(url, {
+      const changes = action.kind === 'rename' ? { name } :
+        action.type === 'folder' ? { parentId: destination } : { folderId: destination }
+      await request<Folder | FileMetadata>(url, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(changes),
@@ -291,17 +299,17 @@ function FolderActionDialog({ action, onClose }: { action: FolderAction; onClose
     >
       <form onSubmit={submit}>
         <h2 id="dialog-heading">
-          {action.kind === 'rename' ? 'Rename folder' : action.kind === 'move' ? 'Move folder' : 'Delete folder'}
+          {action.kind === 'rename' ? `Rename ${action.type}` : action.kind === 'move' ? `Move ${action.type}` : `Delete ${action.type}`}
         </h2>
         {action.kind === 'rename' && (
           <div className="dialog-content">
-            <label htmlFor="rename-folder">Folder name</label>
-            <input id="rename-folder" value={name} onChange={(event) => setName(event.target.value)} required />
+            <label htmlFor="rename-item">{action.type === 'folder' ? 'Folder' : 'File'} name</label>
+            <input id="rename-item" value={name} onChange={(event) => setName(event.target.value)} required />
           </div>
         )}
         {action.kind === 'move' && (
           <div className="dialog-content">
-            <p>Choose where to move <strong>{action.folder.name}</strong>.</p>
+            <p>Choose where to move <strong>{action.item.name}</strong>.</p>
             <nav className="destination-breadcrumbs" aria-label="Move destination">
               <button type="button" className="text-button" onClick={() => setDestination(null)}>My Drive</button>
               {destinationContents.data?.breadcrumbs?.map((item) => (
@@ -315,7 +323,7 @@ function FolderActionDialog({ action, onClose }: { action: FolderAction; onClose
             {destinationContents.isError && <p className="error" role="alert">{destinationContents.error.message}</p>}
             {destinationContents.data && (
               <ul className="destination-list">
-                {destinationContents.data.folders.filter((folder) => folder.id !== action.folder.id).map((folder) => (
+                {destinationContents.data.folders.filter((folder) => action.type !== 'folder' || folder.id !== action.item.id).map((folder) => (
                   <li key={folder.id}>
                     <button type="button" className="destination-button" onClick={() => setDestination(folder.id)}>
                       {folder.name}
@@ -328,8 +336,14 @@ function FolderActionDialog({ action, onClose }: { action: FolderAction; onClose
         )}
         {action.kind === 'delete' && (
           <div className="dialog-content">
-            <p>Delete <strong>{action.folder.name}</strong> and all its subfolders? This cannot be undone.</p>
-            <p>Folders containing files cannot be deleted yet.</p>
+            {action.type === 'folder' ? (
+              <>
+                <p>Delete <strong>{action.item.name}</strong> and all its subfolders? This cannot be undone.</p>
+                <p>Folders containing files cannot be deleted yet.</p>
+              </>
+            ) : (
+              <p>Permanently delete <strong>{action.item.name}</strong>? This cannot be undone.</p>
+            )}
           </div>
         )}
         {mutation.isError && <p className="error" role="alert">{mutation.error.message}</p>}
@@ -341,7 +355,7 @@ function FolderActionDialog({ action, onClose }: { action: FolderAction; onClose
             disabled={mutation.isPending || (action.kind === 'rename' && !name.trim()) ||
               (action.kind === 'move' && !destinationContents.isSuccess)}
           >
-            {mutation.isPending ? 'Saving...' : action.kind === 'rename' ? 'Save name' : action.kind === 'move' ? 'Move here' : 'Delete folder'}
+            {mutation.isPending ? 'Saving...' : action.kind === 'rename' ? 'Save name' : action.kind === 'move' ? 'Move here' : `Delete ${action.type}`}
           </button>
         </div>
       </form>
