@@ -11,7 +11,8 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 
 const pool = createPool();
-const app = createApp(createFolderStore(pool), createFileService(createFileRepository(pool), createFileStorage()));
+const storage = createFileStorage();
+const app = createApp(createFolderStore(pool, storage), createFileService(createFileRepository(pool), storage));
 app.listen(port, '127.0.0.1', () => {
   console.log(`API listening at http://127.0.0.1:${port}`);
 });

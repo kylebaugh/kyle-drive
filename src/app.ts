@@ -155,8 +155,8 @@ export function createApp(store: FolderStore, files: FileService) {
       }
       res.json({ deleted: true });
     } catch (error: unknown) {
-      if (isDatabaseError(error, '23503', 'files_folder_id_fkey')) {
-        res.status(409).json({ error: { message: 'Folders containing files cannot be deleted yet.' } });
+      if (error instanceof FolderOperationError) {
+        res.status(error.status).json({ error: { message: error.message } });
       } else {
         logError('Failed to delete folder', error);
         res.status(500).json({ error: { message: 'Unable to delete folder.' } });

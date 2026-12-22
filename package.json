@@ -11,6 +11,7 @@
     "test:db": "node --env-file-if-exists=.env tests\\integration-db.mjs",
     "test:storage": "node --env-file-if-exists=.env tests\\storage-smoke.mjs",
     "test:delete": "node --env-file-if-exists=.env tests\\delete-smoke.mjs",
+    "test:delete-folder": "node --env-file-if-exists=.env tests\\folder-delete-smoke.mjs",
     "build": "tsc && npm --prefix client run build"
   },
   "keywords": [],

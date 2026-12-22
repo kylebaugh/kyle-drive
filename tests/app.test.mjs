@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { createApp } from '../src/app.ts';
-import { FolderOperationError } from '../src/folders.ts';
+import { createFolderStore, FolderOperationError } from '../src/folders.ts';
 
 const id = 'a56e098a-8209-4012-a98b-e51be98b1810';
 const defaults = {
@@ -162,11 +162,11 @@ test('folder updates report missing folders, conflicts, and invalid moves', asyn
         }
 });
 
-test('folder deletion handles success, missing folders, and protected files', async () => {
+test('folder deletion handles success, missing folders, and partial storage failures', async () => {
         const cases = [
           { store: async () => true, status: 200 },
           { store: async () => false, status: 404 },
-          { store: async () => { throw Object.assign(new Error('database details'), { code: '23503', constraint: 'files_folder_id_fkey' }); }, status: 409 },
+          { store: async () => { throw new FolderOperationError('Some files may already be deleted.', 502); }, status: 502 },
         ];
         for (const item of cases) {
           await withServer({ deleteFolder: item.store }, async (baseUrl) => {
@@ -174,4 +174,57 @@ test('folder deletion handles success, missing folders, and protected files', as
             assert.equal(response.status, item.status);
           });
         }
+});
+
+test('partial recursive deletion preserves metadata and retry removes only the target tree', async () => {
+            const childId = '12debb24-6420-45b4-b78f-94d391a71c40';
+            const outsideId = 'c630dddb-22ca-4c72-91d2-0832eba046b3';
+            let folders = [id, childId, outsideId];
+            let records = [
+              { id: 'one', folderId: id, storageKey: 'key-one' },
+              { id: 'two', folderId: childId, storageKey: 'key-two' },
+              { id: 'outside', folderId: outsideId, storageKey: 'key-outside' },
+            ];
+            const objects = new Set(records.map((record) => record.storageKey));
+            let snapshot;
+            const client = {
+              async query(sql) {
+                if (sql === 'BEGIN') snapshot = { folders: [...folders], records: [...records] };
+                else if (sql.startsWith('WITH RECURSIVE subtree')) {
+                  return { rows: folders.filter((folder) => folder !== outsideId).map((folder) => ({ id: folder })) };
+                } else if (sql.startsWith('SELECT id, storage_key')) {
+                  return { rows: records.filter((record) => record.folderId !== outsideId) };
+                } else if (sql.startsWith('DELETE FROM public.files')) {
+                  const deleted = records.filter((record) => record.folderId !== outsideId);
+                  records = records.filter((record) => record.folderId === outsideId);
+                  return { rowCount: deleted.length };
+                } else if (sql.startsWith('DELETE FROM public.folders')) {
+                  folders = folders.filter((folder) => folder === outsideId);
+                  return { rowCount: 1 };
+                } else if (sql === 'ROLLBACK') {
+                  folders = snapshot.folders;
+                  records = snapshot.records;
+                }
+                return { rows: [] };
+              },
+              release() {},
+            };
+            let fail = true;
+            const store = createFolderStore({ connect: async () => client }, {
+              remove: async (key) => {
+                if (key === 'key-two' && fail) {
+                  fail = false;
+                  throw new Error('Storage unavailable.');
+                }
+                objects.delete(key);
+              },
+            });
+            await assert.rejects(() => store.deleteFolder(id),
+              (error) => error instanceof FolderOperationError && error.status === 502);
+            assert.equal(records.length, 3);
+            assert.deepEqual([...objects].sort(), ['key-outside', 'key-two']);
+            assert.equal(await store.deleteFolder(id), true);
+            assert.deepEqual(folders, [outsideId]);
+            assert.deepEqual(records.map((record) => record.id), ['outside']);
+            assert.deepEqual([...objects], ['key-outside']);
 });

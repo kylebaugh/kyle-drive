@@ -39,8 +39,8 @@ to the matching URL before starting Vite.
 `POST /api/folders` creates a folder using `{ "name": "...", "parentId": null }`
 (replace `null` with a folder ID for nested folders). `PATCH /api/folders/:id`
 renames and/or moves a folder: an absent `parentId` leaves the parent alone,
-while `null` moves it to the root. `DELETE /api/folders/:id` deletes a folder
-and its descendant folders. `PATCH /api/files/:id` renames and/or moves a file
+while `null` moves it to the root. `DELETE /api/folders/:id` permanently deletes
+a folder, its descendant folders, and their files. `PATCH /api/files/:id` renames and/or moves a file
 using `name` and `folderId` (use `null` for the root); its stored bytes are
 unchanged. `DELETE /api/files/:id` permanently deletes a file from Storage and
 removes its metadata. File sizes are decimal strings so PostgreSQL's
@@ -50,8 +50,9 @@ creates temporary records in a transaction, uses fake Storage, and rolls it
 back. `npm run test:storage` uploads and downloads a temporary 5 MiB object,
 then removes it. `npm run test:delete` uploads a temporary file and tests
 deletion and recovery from an uncertain Storage response. Both tests remove
-their temporary data; obtain approval before running them against a hosted
-project.
+their temporary data. `npm run test:delete-folder` similarly tests recursive
+deletion, retries, and concurrent edits using temporary folders and files.
+Obtain approval before running these tests against a hosted project.
 
 The private bucket is named `kyle-drive-files`. Its intended settings are in
 `supabase/config.jsonc`. With approval for the hosted change,
@@ -70,9 +71,9 @@ before applying migrations. Row
 level security is enabled with no client policies because the backend will
 access PostgreSQL directly. Do not expose this unauthenticated API publicly.
 
-For now, folder deletion refuses a tree containing files. Delete those files
-individually before deleting the folder. The file-to-folder foreign key protects
-folder deletion but cannot prevent direct deletion of file records.
+The file-to-folder foreign key protects against deleting folders with file
+records directly in PostgreSQL. Use the app to delete files and folders so
+their Storage objects are removed too.
 
 Storage and PostgreSQL cannot commit atomically. When a known database
 constraint rejects an upload, the API attempts to remove the uploaded object.
@@ -89,6 +90,13 @@ the Storage request to serialize concurrent file changes. If deletion is
 interrupted or its result is uncertain, the file may remain listed even though
 its bytes were removed; refresh and retry deletion if it is still listed. Check
 server logs for the file and object IDs when reconciliation is needed.
+
+Folder deletion holds the folder-write lock and locks the affected folders and
+files while removing their Storage objects. This can take time for large folder
+trees and temporarily blocks other folder writes. If deletion fails partway,
+some files may already be permanently deleted even though their records remain;
+retry the folder deletion to finish. PostgreSQL and Storage cannot roll back
+those already-removed objects together.
 
 The API uses a short transaction and a shared transaction-level advisory lock
 for folder writes. Move validation checks the destination's ancestry while

@@ -337,10 +337,7 @@ function ActionDialog({ action, onClose }: { action: ExplorerAction; onClose: ()
         {action.kind === 'delete' && (
           <div className="dialog-content">
             {action.type === 'folder' ? (
-              <>
-                <p>Delete <strong>{action.item.name}</strong> and all its subfolders? This cannot be undone.</p>
-                <p>Folders containing files cannot be deleted yet.</p>
-              </>
+              <p>Permanently delete <strong>{action.item.name}</strong> and all its files and subfolders? This cannot be undone.</p>
             ) : (
               <p>Permanently delete <strong>{action.item.name}</strong>? This cannot be undone.</p>
             )}

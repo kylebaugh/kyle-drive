@@ -27,7 +27,7 @@ const trackedStorage = {
 };
 const name = `delete-smoke-${randomUUID()}.txt`;
 const server = createApp(
-  createFolderStore(pool),
+  createFolderStore(pool, trackedStorage),
   createFileService(createFileRepository(pool), trackedStorage),
 ).listen(0, '127.0.0.1');
 

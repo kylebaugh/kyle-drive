@@ -1,4 +1,6 @@
 import type pg from 'pg';
+import { StorageConfigurationError } from './storage.ts';
+import type { FileStorage } from './storage.ts';
 
 export interface Folder {
   id: string;
@@ -103,7 +105,7 @@ async function getChildren(pool: pg.Pool, parentId: string | null): Promise<Root
   return { folders: folders.rows, files: files.rows };
 }
 
-export function createFolderStore(pool: pg.Pool): FolderStore {
+export function createFolderStore(pool: pg.Pool, storage: FileStorage): FolderStore {
   return {
     getRootContents: () => getChildren(pool, null),
 
@@ -188,10 +190,68 @@ export function createFolderStore(pool: pg.Pool): FolderStore {
     },
 
     async deleteFolder(id) {
-      return withFolderWrite(pool, async (client) => {
-        const result = await client.query('DELETE FROM public.folders WHERE id = $1 RETURNING id', [id]);
-        return result.rowCount !== 0;
-      });
+      let removalAttempted = false;
+      try {
+        return await withFolderWrite(pool, async (client) => {
+          const folders = await client.query<{ id: string }>(
+            `WITH RECURSIVE subtree AS (
+               SELECT id FROM public.folders WHERE id = $1
+               UNION
+               SELECT child.id FROM public.folders child
+               JOIN subtree parent ON child.parent_id = parent.id
+             )
+             SELECT folder.id FROM public.folders folder
+             JOIN subtree ON subtree.id = folder.id
+             ORDER BY folder.id FOR UPDATE OF folder`,
+            [id],
+          );
+          if (folders.rows.length === 0) return false;
+
+          const files = await client.query<{ id: string; storageKey: string }>(
+            `SELECT id, storage_key AS "storageKey"
+             FROM public.files WHERE folder_id = ANY($1::uuid[])
+             ORDER BY id FOR UPDATE`,
+            [folders.rows.map((folder) => folder.id)],
+          );
+          let removed = 0;
+          for (const file of files.rows) {
+            try {
+              removalAttempted = true;
+              await storage.remove(file.storageKey);
+              removed++;
+            } catch (error: unknown) {
+              if (error instanceof StorageConfigurationError && removed === 0) {
+                throw new FolderOperationError('Storage is not configured on the server.', 503);
+              }
+              console.error(`Folder deletion stopped at file ${file.id}, object ${file.storageKey}; ${removed} earlier objects were removed.`);
+              throw new FolderOperationError(
+                'Folder deletion was not completed. Some files may already be permanently deleted; retry to finish.',
+                502,
+              );
+            }
+          }
+          if (files.rows.length > 0) {
+            const deleted = await client.query(
+              'DELETE FROM public.files WHERE id = ANY($1::uuid[])',
+              [files.rows.map((file) => file.id)],
+            );
+            if (deleted.rowCount !== files.rows.length) throw new Error('Locked file metadata was not fully deleted.');
+          }
+          const result = await client.query('DELETE FROM public.folders WHERE id = $1 RETURNING id', [id]);
+          if (result.rowCount !== 1) throw new Error('Locked folder was not deleted.');
+          return true;
+        });
+      } catch (error: unknown) {
+        if (error instanceof FolderOperationError) throw error;
+        if (removalAttempted) {
+          console.error(`Folder deletion outcome is uncertain for folder ${id}; stored files may already have been removed.`);
+          throw new FolderOperationError(
+            'Folder deletion could not be confirmed. Some files may already be permanently deleted; refresh and retry if the folder remains.',
+            500,
+          );
+        }
+        throw error;
+      }
     },
   };
 }
