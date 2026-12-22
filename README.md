@@ -34,6 +34,10 @@ both parts.
 If you change the API's `PORT`, set `API_PROXY_TARGET` in the client terminal
 to the matching URL before starting Vite.
 
+Server source is in `src`, with setup utilities in `src/scripts`. The React
+source is in `client/src`, with reusable components in `client/src/components`.
+The generated `dist` and `client/dist` directories should not be edited directly.
+
 To create the optional starter root folders once, run `npm run seed:folders`
 with approval for the target database. Existing root folders with the same
 names are left unchanged. This command is never run automatically; explicitly

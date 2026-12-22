@@ -1,4 +1,4 @@
-import type { FileIconName } from './fileIcon'
+import type { FileIconName } from '../fileIcon'
 
 type IconName = 'folder' | FileIconName | 'more' | 'chevron' | 'plus'
 

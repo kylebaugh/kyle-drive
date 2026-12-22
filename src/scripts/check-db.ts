@@ -1,4 +1,4 @@
-import { createPool } from './db.ts';
+import { createPool } from '../db.ts';
 
 const pool = createPool();
 

@@ -1,6 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
-import { MAX_FILE_SIZE } from './files.ts';
-import { STORAGE_BUCKET } from './storage.ts';
+import { MAX_FILE_SIZE } from '../files.ts';
+import { STORAGE_BUCKET } from '../storage.ts';
 
 async function setup(): Promise<boolean> {
   const url = process.env.SUPABASE_URL;

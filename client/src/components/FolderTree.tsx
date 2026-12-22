@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import type { Folder, FolderContents } from './api'
-import { request } from './api'
+import type { Folder, FolderContents } from '../api'
+import { request } from '../api'
 import { Icon } from './Icons'
 
 export function FolderTree({ destination, onSelect, excludedId }: {

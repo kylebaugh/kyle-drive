@@ -1,5 +1,5 @@
-import { createPool } from './db.ts';
-import { createRootFolders } from './folders.ts';
+import { createPool } from '../db.ts';
+import { createRootFolders } from '../folders.ts';
 
 const pool = createPool();
 try {

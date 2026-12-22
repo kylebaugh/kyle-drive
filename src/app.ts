@@ -10,26 +10,32 @@ import { FolderOperationError } from './folders.ts';
 import type { FolderStore } from './folders.ts';
 
 const folderIdSchema = z.uuid();
+
 const folderNameSchema = z.string().trim().min(1)
   .refine((value) => Array.from(value).length <= 255 && !value.includes('\0'));
-const createFolderSchema = z.strictObject({
+
+  const createFolderSchema = z.strictObject({
   name: folderNameSchema,
   parentId: folderIdSchema.nullable(),
 });
+
 const updateFolderSchema = z.strictObject({
   name: folderNameSchema.optional(),
   parentId: folderIdSchema.nullable().optional(),
 }).refine((value) => value.name !== undefined || value.parentId !== undefined);
 
 const fileNameSchema = folderNameSchema.refine((value) => !/[\/\\\x00-\x1f\x7f]/.test(value));
+
 const uploadSchema = z.strictObject({
   name: fileNameSchema,
   folderId: z.union([z.literal(''), folderIdSchema]),
 });
+
 const updateFileSchema = z.strictObject({
   name: fileNameSchema.optional(),
   folderId: folderIdSchema.nullable().optional(),
 }).refine((value) => value.name !== undefined || value.folderId !== undefined);
+
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_FILE_SIZE, files: 1, fields: 2, parts: 3, fieldSize: 4096 },
@@ -37,6 +43,7 @@ const upload = multer({
 
 export function createApp(store: FolderStore, files: FileService) {
   const app = express();
+
   app.use((req, res, next) => {
     const host = req.get('host');
     let target: URL;
@@ -59,6 +66,7 @@ export function createApp(store: FolderStore, files: FileService) {
     }
     next();
   });
+
   app.use(express.json({ limit: '16kb' }));
 
   app.get('/api/health', (_req, res) => {
