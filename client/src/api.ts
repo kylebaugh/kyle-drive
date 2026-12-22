@@ -1,17 +1,22 @@
-export interface Folder {
+export interface FolderReference {
   id: string
   name: string
+}
+
+export interface Folder extends FolderReference {
+  updatedAt: string
 }
 
 export interface FileMetadata {
   id: string
   name: string
   sizeBytes: string
+  updatedAt: string
 }
 
 export interface FolderContents {
   folder?: Folder
-  breadcrumbs?: Folder[]
+  breadcrumbs?: FolderReference[]
   folders: Folder[]
   files: FileMetadata[]
 }

@@ -1,7 +1,9 @@
+import { Readable } from 'node:stream';
 import express from 'express';
 import type { ErrorRequestHandler } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
+import { ZipFile } from 'yazl';
 import { FileOperationError, MAX_FILE_SIZE } from './files.ts';
 import type { FileService } from './files.ts';
 import { FolderOperationError } from './folders.ts';
@@ -88,6 +90,67 @@ export function createApp(store: FolderStore, files: FileService) {
     } catch (error: unknown) {
       logError('Failed to load folder contents', error);
       res.status(500).json({ error: { message: 'Unable to load folder contents.' } });
+    }
+  });
+
+  app.get('/api/folders/:id/download', async (req, res) => {
+    const id = folderIdSchema.safeParse(req.params.id);
+    if (!id.success) {
+      res.status(400).json({ error: { message: 'Invalid folder ID.' } });
+      return;
+    }
+    try {
+      const folder = await store.getFolderDownload(id.data);
+      if (!folder) {
+        res.status(404).json({ error: { message: 'Folder not found.' } });
+        return;
+      }
+      const zip = new ZipFile();
+      const output = zip.outputStream;
+      if (!(output instanceof Readable)) throw new Error('ZIP output is not readable.');
+      let stopped = false;
+      const fail = (error: unknown) => {
+        if (stopped) return;
+        stopped = true;
+        logError('Failed to create folder archive', error);
+        output.unpipe(res);
+        output.destroy();
+        if (res.headersSent) res.destroy();
+        else res.status(502).json({ error: { message: 'Unable to download the folder.' } });
+      };
+      zip.on('error', fail);
+      output.on('error', fail);
+      res.on('close', () => {
+        if (!res.writableFinished) {
+          stopped = true;
+          output.destroy();
+        }
+      });
+      for (const entry of folder.entries) {
+        if (entry.type === 'folder') {
+          zip.addEmptyDirectory(entry.path);
+        } else {
+          zip.addReadStreamLazy(entry.path, (callback) => {
+            entry.read().then(
+              (data) => {
+                if (!stopped) callback(null, Readable.from(data));
+              },
+              (error: unknown) => {
+                if (!stopped) callback(error, Readable.from([]));
+              },
+            );
+          });
+        }
+      }
+      res.attachment(folder.name);
+      res.type('application/zip');
+      res.set('X-Content-Type-Options', 'nosniff');
+      output.pipe(res);
+      zip.end();
+    } catch (error: unknown) {
+      logError('Failed to prepare folder download', error);
+      if (res.headersSent) res.destroy();
+      else res.status(500).json({ error: { message: 'Unable to download the folder.' } });
     }
   });
 

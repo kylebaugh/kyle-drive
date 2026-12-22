@@ -1,6 +1,8 @@
 import type pg from 'pg';
 import { StorageConfigurationError } from './storage.ts';
 import type { FileStorage } from './storage.ts';
+import { createFolderDownload } from './folder-archive.ts';
+import type { ArchiveRow, FolderDownload } from './folder-archive.ts';
 
 export interface Folder {
   id: string;
@@ -38,6 +40,7 @@ export interface FolderContents extends RootContents {
 export interface FolderStore {
   getRootContents(): Promise<RootContents>;
   getFolderContents(id: string): Promise<FolderContents | null>;
+  getFolderDownload(id: string): Promise<FolderDownload | null>;
   createFolder(name: string, parentId: string | null): Promise<Folder>;
   updateFolder(id: string, changes: FolderChanges): Promise<Folder | null>;
   deleteFolder(id: string): Promise<boolean>;
@@ -121,6 +124,26 @@ async function getChildren(pool: pg.Pool, parentId: string | null): Promise<Root
 export function createFolderStore(pool: pg.Pool, storage: FileStorage): FolderStore {
   return {
     getRootContents: () => getChildren(pool, null),
+
+    async getFolderDownload(id) {
+      const result = await pool.query<ArchiveRow>(
+        `WITH RECURSIVE subtree AS (
+           SELECT id FROM public.folders WHERE id = $1
+           UNION
+           SELECT child.id FROM public.folders child
+           JOIN subtree parent ON child.parent_id = parent.id
+         )
+         SELECT 'folder' AS type, folder.id, folder.parent_id AS "parentId",
+                folder.name, NULL::text AS "storageKey"
+         FROM public.folders folder JOIN subtree ON subtree.id = folder.id
+         UNION ALL
+         SELECT 'file' AS type, file.id, file.folder_id AS "parentId",
+                file.name, file.storage_key AS "storageKey"
+         FROM public.files file JOIN subtree ON subtree.id = file.folder_id`,
+        [id],
+      );
+      return createFolderDownload(result.rows, id, storage);
+    },
 
     async getFolderContents(id) {
       const ancestors = await pool.query<Folder & { depth: number; isCycle: boolean }>(

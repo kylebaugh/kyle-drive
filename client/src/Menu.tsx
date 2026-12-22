@@ -8,13 +8,14 @@ export interface MenuOption {
   opensDialog?: boolean
 }
 
-export function Menu({ x, y, label, options, trigger, onClose }: {
+export function Menu({ x, y, label, options, trigger, onClose, align = 'left' }: {
   x: number
   y: number
   label: string
   options: MenuOption[]
   trigger: HTMLElement
   onClose: (restoreFocus: boolean) => void
+  align?: 'left' | 'right'
 }) {
   const menuRef = useRef<HTMLDivElement>(null)
 
@@ -64,7 +65,7 @@ export function Menu({ x, y, label, options, trigger, onClose }: {
   }, [x, y, trigger, onClose])
 
   return (
-    <div id="explorer-menu" className="popup-menu" ref={menuRef} role="menu" aria-label={label}
+    <div id="explorer-menu" className={`popup-menu menu-align-${align}`} ref={menuRef} role="menu" aria-label={label}
       style={{ left: x, top: y }}>
       {options.map((option) => (
         <button key={option.label} role="menuitem" type="button" disabled={option.disabled}

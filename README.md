@@ -1,7 +1,7 @@
 # Kyle Drive
 
 A local React and Express file-explorer project using Supabase PostgreSQL and
-Storage. Create, rename, move, and delete folders, browse their contents, and
+Storage. Create, rename, move, download, and delete folders, browse their contents, and
 navigate with breadcrumbs. Files up to 5 MiB can be uploaded, downloaded,
 renamed, moved, and permanently deleted.
 
@@ -41,6 +41,8 @@ running it again recreates any starter folders that have since been deleted.
 
 `GET /api/folders/root` returns the root's immediate `folders` and `files`.
 `GET /api/folders/:id` returns a folder, its contents, and breadcrumbs.
+`GET /api/folders/:id/download` downloads the folder and descendants as a ZIP,
+including empty folders.
 `POST /api/folders` creates a folder using `{ "name": "...", "parentId": null }`
 (replace `null` with a folder ID for nested folders). `PATCH /api/folders/:id`
 renames and/or moves a folder: an absent `parentId` leaves the parent alone,
@@ -69,6 +71,15 @@ API. Upload requests are limited to one file of at most 5 MiB.
 The client uses React Router to keep the current folder in the URL. Use New to
 create a folder or upload a file; each row's menu is also available by
 right-clicking the row. The move dialog shows folders as an expandable tree.
+Folder downloads use a ZIP file. Names that cannot be safely extracted on
+Windows are escaped, and names that would collide on a case-insensitive
+filesystem are given unique suffixes. Long names may also be shortened.
+The archive uses a snapshot of the folder metadata; changes or deletions
+during download can cause the download to fail. The browser buffers the ZIP
+before saving it, so large folder downloads may use substantial memory.
+The contents table displays names, last-modified dates in the browser's local
+time zone, and file sizes. File icons distinguish documents, spreadsheets,
+PDFs, and images by filename extension; unknown types use a generic icon.
 File sizes use decimal KB/MB/GB units; the upload limit remains 5 MiB. TanStack
 Query loads folder contents and refreshes them after creation. Zod validates
 incoming create requests; PostgreSQL also enforces sibling-name uniqueness.

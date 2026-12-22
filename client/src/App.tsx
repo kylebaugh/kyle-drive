@@ -5,6 +5,7 @@ import { Link, useParams } from 'react-router-dom'
 import { request } from './api'
 import type { FileMetadata, Folder, FolderContents } from './api'
 import { FolderTree } from './FolderTree'
+import { fileIcon } from './fileIcon'
 import { formatSize } from './formatSize'
 import { Icon } from './Icons'
 import { Menu } from './Menu'
@@ -21,6 +22,8 @@ type MenuState = {
   y: number
   trigger: HTMLElement
 } & ({ kind: 'new' } | { kind: 'item'; entry: ExplorerItem })
+
+const modifiedDateFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
 function App() {
   const { folderId } = useParams()
@@ -39,9 +42,9 @@ function Explorer({ folderId }: { folderId: string | undefined }) {
     queryFn: () => request<FolderContents>(`/api/folders/${folderId ?? 'root'}`),
     retry: false,
   })
-  const downloadFile = useMutation({
-    mutationFn: async (file: FileMetadata) => {
-      const response = await fetch(`/api/files/${file.id}/download`)
+  const download = useMutation({
+    mutationFn: async (entry: ExplorerItem) => {
+      const response = await fetch(`/api/${entry.type === 'folder' ? 'folders' : 'files'}/${entry.item.id}/download`)
       if (!response.ok) {
         const body: unknown = await response.json()
         if (typeof body === 'object' && body !== null && 'error' in body &&
@@ -49,12 +52,18 @@ function Explorer({ folderId }: { folderId: string | undefined }) {
             typeof body.error.message === 'string') {
           throw new Error(body.error.message)
         }
-        throw new Error('Unable to download the file.')
+        throw new Error(`Unable to download the ${entry.type}.`)
       }
-      const url = URL.createObjectURL(await response.blob())
+      let data: Blob
+      try {
+        data = await response.blob()
+      } catch {
+        throw new Error(`Unable to download the ${entry.type}. Please try again.`)
+      }
+      const url = URL.createObjectURL(data)
       const link = document.createElement('a')
       link.href = url
-      link.download = file.name
+      link.download = entry.type === 'folder' ? `${entry.item.name}.zip` : entry.item.name
       link.click()
       setTimeout(() => URL.revokeObjectURL(url), 60_000)
     },
@@ -105,7 +114,7 @@ function Explorer({ folderId }: { folderId: string | undefined }) {
     openItemMenu(entry, trigger, rect.right - 180, rect.bottom + 4)
   }
 
-  function openContextMenu(entry: ExplorerItem, event: MouseEvent<HTMLLIElement>) {
+  function openContextMenu(entry: ExplorerItem, event: MouseEvent<HTMLTableRowElement>) {
     event.preventDefault()
     const trigger = event.currentTarget.querySelector<HTMLButtonElement>('[data-menu-trigger]')
     if (!trigger) throw new Error('Item menu trigger is missing.')
@@ -130,9 +139,7 @@ function Explorer({ folderId }: { folderId: string | undefined }) {
     }
     const { entry } = current
     const options: MenuOption[] = []
-    if (entry.type === 'file') {
-      options.push({ label: 'Download', disabled: downloadFile.isPending, onSelect: () => downloadFile.mutate(entry.item) })
-    }
+    options.push({ label: 'Download', disabled: download.isPending, onSelect: () => download.mutate(entry) })
     for (const kind of ['rename', 'move', 'delete'] as const) {
       options.push({
         label: kind === 'rename' ? 'Rename' : kind === 'move' ? 'Move' : 'Delete',
@@ -193,45 +200,71 @@ function Explorer({ folderId }: { folderId: string | undefined }) {
           </div>
           {folder.isPending && <p className="message" role="status">Loading folder...</p>}
           {folder.isError && <p className="error" role="alert">{folder.error.message}</p>}
-          {downloadFile.isError && <p className="error" role="alert">{downloadFile.error.message}</p>}
-          {folder.data && folder.data.folders.length + folder.data.files.length === 0 && (
-            <p className="message">This folder is empty. Use New to create a folder or upload a file.</p>
-          )}
-          {folder.data && folder.data.folders.length + folder.data.files.length > 0 && (
-            <ul className="item-list">
-              {folder.data.folders.map((item) => {
-                const entry: ExplorerItem = { type: 'folder', item }
-                return (
-                  <li className="item-row" key={`folder-${item.id}`} onContextMenu={(event) => openContextMenu(entry, event)}>
-                    <Link className="item-link" to={`/folders/${item.id}`}>
-                      <span className="item-icon"><Icon name="folder" /></span>
-                      <span className="item-name">{item.name}</span>
-                      <span className="item-type">Folder</span>
-                    </Link>
-                    <button type="button" className="more-button" data-menu-trigger
-                      aria-label={`Actions for folder ${item.name}`} aria-haspopup="menu"
-                      aria-expanded={menuIsOpen(entry)} aria-controls={menuIsOpen(entry) ? 'explorer-menu' : undefined}
-                      onClick={(event) => openItemButton(entry, event)}><Icon name="more" /></button>
-                  </li>
-                )
-              })}
-              {folder.data.files.map((item) => {
-                const entry: ExplorerItem = { type: 'file', item }
-                return (
-                  <li className="item-row" key={`file-${item.id}`} onContextMenu={(event) => openContextMenu(entry, event)}>
-                    <div className="item-link">
-                      <span className="item-icon file-icon"><Icon name="file" /></span>
-                      <span className="item-name">{item.name}</span>
-                      <span className="item-type">{formatSize(item.sizeBytes)}</span>
-                    </div>
-                    <button type="button" className="more-button" data-menu-trigger
-                      aria-label={`Actions for file ${item.name}`} aria-haspopup="menu"
-                      aria-expanded={menuIsOpen(entry)} aria-controls={menuIsOpen(entry) ? 'explorer-menu' : undefined}
-                      onClick={(event) => openItemButton(entry, event)}><Icon name="more" /></button>
-                  </li>
-                )
-              })}
-            </ul>
+          {download.isPending && <p className="message" role="status">Preparing download...</p>}
+          {download.isError && <p className="error" role="alert">{download.error.message}</p>}
+          {folder.data && (
+            <>
+              <div className="table-scroll" role="region" aria-label="Folder contents" tabIndex={0}>
+                <table className="contents-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Name</th>
+                      <th scope="col" className="date-column">Date modified</th>
+                      <th scope="col" className="size-column">File size</th>
+                      <th scope="col" className="actions-column"><span className="visually-hidden">Actions</span></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {folder.data.folders.map((item) => {
+                      const entry: ExplorerItem = { type: 'folder', item }
+                      return (
+                        <tr key={`folder-${item.id}`} onContextMenu={(event) => openContextMenu(entry, event)}>
+                          <td>
+                            <Link className="item-link" to={`/folders/${item.id}`}>
+                              <span className="item-icon"><Icon name="folder" /></span>
+                              <span className="item-name"><span className="visually-hidden">Folder: </span>{item.name}</span>
+                            </Link>
+                          </td>
+                          <td className="item-metadata"><time dateTime={item.updatedAt}>{modifiedDateFormatter.format(new Date(item.updatedAt))}</time></td>
+                          <td className="item-metadata"><span className="visually-hidden">Not applicable</span><span aria-hidden="true">—</span></td>
+                          <td className="actions-cell">
+                            <button type="button" className="more-button" data-menu-trigger
+                              aria-label={`Actions for folder ${item.name}`} aria-haspopup="menu"
+                              aria-expanded={menuIsOpen(entry)} aria-controls={menuIsOpen(entry) ? 'explorer-menu' : undefined}
+                              onClick={(event) => openItemButton(entry, event)}><Icon name="more" /></button>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                    {folder.data.files.map((item) => {
+                      const entry: ExplorerItem = { type: 'file', item }
+                      const icon = fileIcon(item.name)
+                      return (
+                        <tr key={`file-${item.id}`} onContextMenu={(event) => openContextMenu(entry, event)}>
+                          <td>
+                            <div className="item-link">
+                              <span className={`item-icon file-icon file-icon-${icon}`}><Icon name={icon} /></span>
+                              <span className="item-name"><span className="visually-hidden">File: </span>{item.name}</span>
+                            </div>
+                          </td>
+                          <td className="item-metadata"><time dateTime={item.updatedAt}>{modifiedDateFormatter.format(new Date(item.updatedAt))}</time></td>
+                          <td className="item-metadata">{formatSize(item.sizeBytes)}</td>
+                          <td className="actions-cell">
+                            <button type="button" className="more-button" data-menu-trigger
+                              aria-label={`Actions for file ${item.name}`} aria-haspopup="menu"
+                              aria-expanded={menuIsOpen(entry)} aria-controls={menuIsOpen(entry) ? 'explorer-menu' : undefined}
+                              onClick={(event) => openItemButton(entry, event)}><Icon name="more" /></button>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              {folder.data.folders.length + folder.data.files.length === 0 && (
+                <p className="message">This folder is empty. Use New to create a folder or upload a file.</p>
+              )}
+            </>
           )}
         </section>
       </main>
@@ -239,6 +272,7 @@ function Explorer({ folderId }: { folderId: string | undefined }) {
       {menu && (
         <Menu key={menu.kind === 'new' ? 'new' : `${menu.entry.type}-${menu.entry.item.id}`}
           x={menu.x} y={menu.y} trigger={menu.trigger}
+          align={menu.kind === 'item' ? 'right' : 'left'}
           label={menu.kind === 'new' ? 'New' : `Actions for ${menu.entry.item.name}`}
           options={optionsForMenu(menu)} onClose={closeMenu} />
       )}
