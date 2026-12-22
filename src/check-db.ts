@@ -1,42 +1,6 @@
-import { readFileSync } from 'node:fs';
-import pg from 'pg';
+import { createPool } from './db.ts';
 
-const connectionString = process.env.DATABASE_URL;
-
-if (!connectionString) {
-  console.error('DATABASE_URL is not set. Add it to the project .env file.');
-  process.exit(1);
-}
-
-let databaseUrl: URL;
-try {
-  databaseUrl = new URL(connectionString);
-} catch {
-  console.error('DATABASE_URL is not a valid URL.');
-  process.exit(1);
-}
-
-if (['sslmode', 'sslcert', 'sslkey', 'sslrootcert'].some((key) => databaseUrl.searchParams.has(key))) {
-  console.error('Remove SSL parameters from DATABASE_URL; TLS verification is configured by the application.');
-  process.exit(1);
-}
-
-const caPath = process.env.DATABASE_CA_CERT_PATH;
-let ca: string | undefined;
-if (caPath) {
-  try {
-    ca = readFileSync(caPath, 'utf8');
-  } catch {
-    console.error('Unable to read the certificate at DATABASE_CA_CERT_PATH.');
-    process.exit(1);
-  }
-}
-
-const pool = new pg.Pool({
-  connectionString,
-  ssl: ca ? { ca, rejectUnauthorized: true } : { rejectUnauthorized: true },
-  connectionTimeoutMillis: 10000,
-});
+const pool = createPool();
 
 try {
   await pool.query('SELECT 1');
